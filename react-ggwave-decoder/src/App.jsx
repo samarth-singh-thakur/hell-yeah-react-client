@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { atomDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import './App.css'
@@ -14,6 +14,7 @@ function App() {
   const mediaStreamRef = useRef(null)
   const imagePacketsRef = useRef({}) // Store image packets by session ID
   const corruptPacketsRef = useRef({}) // Track corrupt packets per session
+  const addMessageRef = useRef(null) // Store latest addMessage function
 
   useEffect(() => {
     let mounted = true
@@ -253,23 +254,27 @@ function App() {
 
   const startListening = async () => {
     if (!ggwaveRef.current) {
+      console.error('❌ GGWave not initialized')
       setStatus('ERROR: GGWAVE NOT INITIALIZED')
       return
     }
 
     try {
+      console.log('🎤 Requesting audio permissions...')
       setStatus('REQUESTING AUDIO PERMISSIONS...')
       
       // Create audio context
       audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)({
         sampleRate: 48000
       })
+      console.log('✅ Audio context created, sample rate:', audioContextRef.current.sampleRate)
       
       // Initialize ggwave instance
       const parameters = ggwaveRef.current.getDefaultParameters()
       parameters.sampleRateInp = audioContextRef.current.sampleRate
       parameters.sampleRateOut = audioContextRef.current.sampleRate
       instanceRef.current = ggwaveRef.current.init(parameters)
+      console.log('✅ GGWave instance initialized with parameters:', parameters)
       
       // Request microphone access
       const constraints = {
@@ -280,33 +285,57 @@ function App() {
         }
       }
       
+      console.log('🎤 Requesting microphone with constraints:', constraints)
       const stream = await navigator.mediaDevices.getUserMedia(constraints)
+      console.log('✅ Microphone access granted, stream:', stream)
+      console.log('📊 Audio tracks:', stream.getAudioTracks().map(track => ({
+        label: track.label,
+        enabled: track.enabled,
+        muted: track.muted,
+        readyState: track.readyState
+      })))
+      
       const mediaStream = audioContextRef.current.createMediaStreamSource(stream)
       mediaStreamRef.current = mediaStream
+      console.log('✅ Media stream source created')
       
       // Create script processor for audio processing
-      const bufferSize = 1024
+      const bufferSize = 4096 // Increased buffer size for better compatibility
       const numberOfInputChannels = 1
       const numberOfOutputChannels = 1
       
-      if (audioContextRef.current.createScriptProcessor) {
-        recorderRef.current = audioContextRef.current.createScriptProcessor(
-          bufferSize,
-          numberOfInputChannels,
-          numberOfOutputChannels
-        )
-      } else {
-        recorderRef.current = audioContextRef.current.createJavaScriptNode(
-          bufferSize,
-          numberOfInputChannels,
-          numberOfOutputChannels
-        )
-      }
+      recorderRef.current = audioContextRef.current.createScriptProcessor(
+        bufferSize,
+        numberOfInputChannels,
+        numberOfOutputChannels
+      )
+      console.log('✅ Script processor created with buffer size:', bufferSize)
+      
+      let audioProcessCount = 0
+      let lastLogTime = Date.now()
+      let hasReceivedAudio = false
       
       // Process audio data
       recorderRef.current.onaudioprocess = (e) => {
+        audioProcessCount++
+        
+        if (!hasReceivedAudio) {
+          console.log('🎵 First audio callback received!')
+          hasReceivedAudio = true
+        }
+        
         const source = e.inputBuffer
         const audioData = new Float32Array(source.getChannelData(0))
+        
+        // Log audio level every 50 callbacks (~4 seconds at 48kHz with 4096 buffer)
+        if (audioProcessCount % 50 === 0) {
+          const now = Date.now()
+          const rms = Math.sqrt(audioData.reduce((sum, val) => sum + val * val, 0) / audioData.length)
+          const db = rms > 0 ? 20 * Math.log10(rms) : -Infinity
+          const peak = Math.max(...audioData.map(Math.abs))
+          console.log(`🔊 Audio level: ${db.toFixed(2)} dB | Peak: ${peak.toFixed(4)} | Callbacks: ${audioProcessCount} | Time: ${((now - lastLogTime) / 1000).toFixed(1)}s`)
+          lastLogTime = now
+        }
         
         try {
           const res = ggwaveRef.current.decode(
@@ -316,22 +345,26 @@ function App() {
           
           if (res && res.length > 0) {
             const decodedText = new TextDecoder("utf-8").decode(res)
-            console.log('Decoded:', decodedText)
+            console.log('✅ DECODED MESSAGE:', decodedText)
             addMessage(decodedText)
           }
         } catch (error) {
-          console.error('Decode error:', error)
+          console.error('❌ Decode error:', error)
         }
       }
       
+      console.log('🔗 Connecting audio pipeline...')
       mediaStream.connect(recorderRef.current)
       recorderRef.current.connect(audioContextRef.current.destination)
+      console.log('✅ Audio pipeline connected: Microphone → Processor → Destination')
+      console.log('⏳ Waiting for audio callbacks...')
       
       setIsListening(true)
       setStatus('ACTIVE - MONITORING AUDIO SIGNALS')
+      console.log('✅ Listening started successfully')
       
     } catch (error) {
-      console.error('Error accessing microphone:', error)
+      console.error('❌ Error accessing microphone:', error)
       setStatus('ERROR: MICROPHONE ACCESS DENIED')
     }
   }
@@ -361,10 +394,10 @@ function App() {
     setStatus('SYSTEM STANDBY')
   }
 
-  const addMessage = (text) => {
-    console.log('addMessage called with:', text)
+  const addMessage = useCallback((text) => {
+    console.log('🔥 addMessage called with:', text)
     const payload = parsePayload(text)
-    console.log('Parsed payload:', payload)
+    console.log('🔥 Parsed payload:', payload)
     
     // Handle NACK messages
     if (payload.type === 'nack') {
@@ -379,12 +412,13 @@ function App() {
         date: new Date().toLocaleDateString()
       }
       
-      setMessages(prev => [newMessage, ...prev])
+      setMessages(prev => {
+        console.log('🔥 Setting NACK message, prev length:', prev.length)
+        return [newMessage, ...prev]
+      })
       
       setTimeout(() => {
-        if (isListening) {
-          setStatus('ACTIVE - MONITORING AUDIO SIGNALS')
-        }
+        setStatus(prev => prev.includes('NACK') ? 'ACTIVE - MONITORING AUDIO SIGNALS' : prev)
       }, 2000)
       
       return
@@ -408,9 +442,7 @@ function App() {
         setStatus(`⚠️ CORRUPT PACKET ${index}/${total} (CRC FAIL) - Session: ${id}`)
         
         setTimeout(() => {
-          if (isListening) {
-            setStatus('ACTIVE - MONITORING AUDIO SIGNALS')
-          }
+          setStatus(prev => prev.includes('CORRUPT') ? 'ACTIVE - MONITORING AUDIO SIGNALS' : prev)
         }, 2000)
         
         return
@@ -488,9 +520,7 @@ function App() {
       
       // Reset status after 2 seconds
       setTimeout(() => {
-        if (isListening) {
-          setStatus('ACTIVE - MONITORING AUDIO SIGNALS')
-        }
+        setStatus(prev => prev.includes('IMAGE') || prev.includes('PACKET') ? 'ACTIVE - MONITORING AUDIO SIGNALS' : prev)
       }, 2000)
       
       return
@@ -506,16 +536,22 @@ function App() {
       date: new Date().toLocaleDateString()
     }
     
-    setMessages(prev => [newMessage, ...prev])
+    setMessages(prev => {
+      console.log('🔥 Setting regular message, prev length:', prev.length)
+      return [newMessage, ...prev]
+    })
     setStatus('TRANSMISSION RECEIVED')
     
     // Reset status after 2 seconds
     setTimeout(() => {
-      if (isListening) {
-        setStatus('ACTIVE - MONITORING AUDIO SIGNALS')
-      }
+      setStatus(prev => prev === 'TRANSMISSION RECEIVED' ? 'ACTIVE - MONITORING AUDIO SIGNALS' : prev)
     }, 2000)
-  }
+  }, []) // Empty deps since we use functional updates for all state
+
+  // Update the ref whenever addMessage changes
+  useEffect(() => {
+    addMessageRef.current = addMessage
+  }, [addMessage])
 
   const clearMessages = () => {
     setMessages([])

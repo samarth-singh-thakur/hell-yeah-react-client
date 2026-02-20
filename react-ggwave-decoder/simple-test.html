@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simple GGWave Test</title>
+    <style>
+        body {
+            font-family: monospace;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+            background: #0a0a0a;
+            color: #00ff00;
+        }
+        h1 { color: #00ff00; text-align: center; }
+        button {
+            padding: 15px 30px;
+            background: #00ff00;
+            color: #0a0a0a;
+            border: none;
+            cursor: pointer;
+            font-family: monospace;
+            font-size: 18px;
+            font-weight: bold;
+            margin: 10px;
+        }
+        button:disabled {
+            background: #666;
+            cursor: not-allowed;
+        }
+        .controls { text-align: center; margin: 30px 0; }
+        .status {
+            padding: 15px;
+            margin: 20px 0;
+            background: #1a1a1a;
+            border: 2px solid #00ff00;
+            font-size: 16px;
+        }
+        .messages {
+            margin-top: 20px;
+            padding: 15px;
+            background: #1a1a1a;
+            border: 2px solid #00ff00;
+            min-height: 300px;
+        }
+        .message {
+            padding: 10px;
+            margin: 10px 0;
+            background: #0a0a0a;
+            border-left: 4px solid #00ff00;
+        }
+        .count {
+            font-size: 24px;
+            color: #00ff00;
+            text-align: center;
+            margin: 20px 0;
+        }
+    </style>
+</head>
+<body>
+    <h1>🎵 SIMPLE GGWAVE DECODER 🎵</h1>
+    
+    <div class="count" id="count">Messages: 0</div>
+    
+    <div class="controls">
+        <button id="startBtn" onclick="start()">START</button>
+        <button id="stopBtn" onclick="stop()" disabled>STOP</button>
+    </div>
+    
+    <div class="status" id="status">Loading...</div>
+    
+    <div class="messages" id="messages">
+        <div style="color: #666; text-align: center; padding: 50px;">
+            Waiting for messages...
+        </div>
+    </div>
+
+    <script src="node_modules/ggwave/ggwave.js"></script>
+    <script>
+        let ggwave = null;
+        let instance = null;
+        let audioContext = null;
+        let recorder = null;
+        let mediaStream = null;
+        let messageCount = 0;
+
+        const statusEl = document.getElementById('status');
+        const messagesEl = document.getElementById('messages');
+        const countEl = document.getElementById('count');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+
+        function log(msg) {
+            console.log(msg);
+            statusEl.textContent = msg;
+        }
+
+        function addMessage(text) {
+            messageCount++;
+            console.log(`MESSAGE #${messageCount}:`, text);
+            
+            if (messageCount === 1) {
+                messagesEl.innerHTML = '';
+            }
+            
+            const msgDiv = document.createElement('div');
+            msgDiv.className = 'message';
+            msgDiv.innerHTML = `<strong>#${messageCount}</strong> [${new Date().toLocaleTimeString()}]<br>${text}`;
+            messagesEl.insertBefore(msgDiv, messagesEl.firstChild);
+            
+            countEl.textContent = `Messages: ${messageCount}`;
+            log(`✅ Received message #${messageCount}`);
+        }
+
+        function convertTypedArray(src, type) {
+            const buffer = new ArrayBuffer(src.byteLength);
+            new src.constructor(buffer).set(src);
+            return new type(buffer);
+        }
+
+        async function start() {
+            try {
+                log('🎤 Starting...');
+                
+                audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+                console.log('Audio context:', audioContext.sampleRate);
+                
+                const parameters = ggwave.getDefaultParameters();
+                parameters.sampleRateInp = audioContext.sampleRate;
+                parameters.sampleRateOut = audioContext.sampleRate;
+                instance = ggwave.init(parameters);
+                console.log('GGWave initialized');
+                
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+                });
+                console.log('Microphone granted');
+                
+                mediaStream = audioContext.createMediaStreamSource(stream);
+                recorder = audioContext.createScriptProcessor(4096, 1, 1);
+                
+                let callbacks = 0;
+                recorder.onaudioprocess = (e) => {
+                    callbacks++;
+                    if (callbacks === 1) console.log('First callback!');
+                    
+                    const audioData = new Float32Array(e.inputBuffer.getChannelData(0));
+                    
+                    try {
+                        const res = ggwave.decode(instance, convertTypedArray(audioData, Int8Array));
+                        if (res && res.length > 0) {
+                            const decoded = new TextDecoder("utf-8").decode(res);
+                            console.log('DECODED:', decoded);
+                            addMessage(decoded);
+                        }
+                    } catch (error) {
+                        console.error('Decode error:', error);
+                    }
+                };
+                
+                mediaStream.connect(recorder);
+                recorder.connect(audioContext.destination);
+                
+                log('🎧 LISTENING - Play audio now!');
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+                
+            } catch (error) {
+                log('❌ Error: ' + error.message);
+                console.error(error);
+            }
+        }
+
+        function stop() {
+            if (recorder) recorder.disconnect();
+            if (mediaStream) mediaStream.disconnect();
+            if (audioContext) audioContext.close();
+            if (instance && ggwave) ggwave.free(instance);
+            
+            recorder = null;
+            mediaStream = null;
+            audioContext = null;
+            instance = null;
+            
+            log('🛑 Stopped');
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+        }
+
+        // Initialize
+        window.addEventListener('load', async () => {
+            try {
+                log('📦 Loading ggwave...');
+                ggwave = await ggwave_factory();
+                log('✅ Ready - Click START');
+                startBtn.disabled = false;
+            } catch (error) {
+                log('❌ Failed to load: ' + error.message);
+                console.error(error);
+            }
+        });
+    </script>
+</body>
+</html>
