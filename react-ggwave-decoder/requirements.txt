@@ -1,0 +1,2 @@
+# Python dependencies for image protocol v2
+Pillow>=9.0.0
