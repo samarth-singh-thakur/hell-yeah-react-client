@@ -8,6 +8,7 @@ function AppNew() {
   const [isListening, setIsListening] = useState(false)
   const [status, setStatus] = useState('INITIALIZING...')
   const [flashGreen, setFlashGreen] = useState(false)
+  const [receivingData, setReceivingData] = useState(false)
   
   const ggwaveRef = useRef(null)
   const instanceRef = useRef(null)
@@ -16,6 +17,8 @@ function AppNew() {
   const mediaStreamRef = useRef(null)
   const imagePacketsRef = useRef({}) // Store image packets by session ID
   const corruptPacketsRef = useRef({}) // Track corrupt packets per session
+  const receivingTimeoutRef = useRef(null)
+  const isReceivingRef = useRef(false)
 
   // Initialize ggwave on mount
   useEffect(() => {
@@ -328,15 +331,43 @@ function AppNew() {
         
         const audioData = new Float32Array(e.inputBuffer.getChannelData(0))
         
+        // Detect audio signal level to show transmission alert early
+        let sum = 0
+        for (let i = 0; i < audioData.length; i++) {
+          sum += Math.abs(audioData[i])
+        }
+        const avgLevel = sum / audioData.length
+        
+        // If significant audio detected, show receiving indicator immediately
+        if (avgLevel > 0.005) {
+          if (!isReceivingRef.current) {
+            isReceivingRef.current = true
+            setReceivingData(true)
+            console.log('🎵 Audio signal detected - showing transmission alert')
+          }
+          // Clear any existing timeout
+          if (receivingTimeoutRef.current) {
+            clearTimeout(receivingTimeoutRef.current)
+          }
+          // Set timeout to hide indicator after audio stops
+          receivingTimeoutRef.current = setTimeout(() => {
+            isReceivingRef.current = false
+            setReceivingData(false)
+            console.log('🔇 Audio signal ended - hiding transmission alert')
+          }, 400)
+        }
+        
         try {
           const res = ggwaveRef.current.decode(instanceRef.current, convertTypedArray(audioData, Int8Array))
           if (res && res.length > 0) {
             const decoded = new TextDecoder("utf-8").decode(res)
             console.log('✅ DECODED:', decoded)
             
-            // Trigger green flash effect
+            // Trigger green flash on successful decode
             setFlashGreen(true)
-            setTimeout(() => setFlashGreen(false), 300)
+            setTimeout(() => {
+              setFlashGreen(false)
+            }, 300)
             
             handleMessage(decoded)
           }
@@ -496,8 +527,25 @@ function AppNew() {
   }
 
   return (
-    <div className="app">
+    <div className={`app ${receivingData ? 'receiving-data' : ''}`}>
       {flashGreen && <div className="green-flash-overlay" />}
+      {receivingData && (
+        <div className="transmission-alert">
+          <div className="transmission-text">INCOMING TRANSMISSION</div>
+          <div className="waveform">
+            <div className="wave-bar"></div>
+            <div className="wave-bar"></div>
+            <div className="wave-bar"></div>
+            <div className="wave-bar"></div>
+            <div className="wave-bar"></div>
+            <div className="wave-bar"></div>
+            <div className="wave-bar"></div>
+            <div className="wave-bar"></div>
+            <div className="wave-bar"></div>
+            <div className="wave-bar"></div>
+          </div>
+        </div>
+      )}
       <header className="header">
         <h1>HELL YEAH</h1>
         <p className="subtitle">AUDIO LINK</p>

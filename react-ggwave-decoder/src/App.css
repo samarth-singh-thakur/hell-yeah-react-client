@@ -18,6 +18,21 @@ body {
   padding: 20px;
   position: relative;
   overflow-x: hidden;
+  transition: box-shadow 0.3s ease;
+}
+
+.app.receiving-data {
+  box-shadow: inset 0 0 100px rgba(0, 255, 65, 0.3);
+  animation: borderPulse 0.3s ease-out;
+}
+
+@keyframes borderPulse {
+  0%, 100% {
+    box-shadow: inset 0 0 0 rgba(0, 255, 65, 0);
+  }
+  50% {
+    box-shadow: inset 0 0 100px rgba(0, 255, 65, 0.5), 0 0 50px rgba(0, 255, 65, 0.3);
+  }
 }
 
 /* Cyberpunk grid background effect */
@@ -36,32 +51,151 @@ body {
   z-index: 0;
 }
 
-/* Green flash overlay effect when receiving data */
+/* Cyberpunk flash effect when receiving data */
 .green-flash-overlay {
   position: fixed;
   top: 0;
   left: 0;
   width: 100%;
   height: 100%;
-  background: rgba(0, 255, 65, 0.35);
   pointer-events: none;
   z-index: 9999;
-  animation: greenFlash 0.3s ease-out;
-  box-shadow: inset 0 0 100px rgba(0, 255, 65, 0.5);
 }
 
-@keyframes greenFlash {
+.green-flash-overlay::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: radial-gradient(circle at center, rgba(0, 255, 65, 0.6) 0%, rgba(0, 255, 65, 0.3) 50%, transparent 100%);
+  animation: flashPulse 0.3s ease-out;
+}
+
+.green-flash-overlay::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 4px;
+  background: linear-gradient(to bottom, rgba(0, 255, 65, 1), transparent);
+  box-shadow: 0 0 20px rgba(0, 255, 65, 1), 0 0 40px rgba(0, 255, 65, 0.8);
+  animation: scanLine 0.3s ease-out;
+}
+
+@keyframes flashPulse {
   0% {
     opacity: 0;
-    background: rgba(0, 255, 65, 0);
+    transform: scale(0.8);
   }
   50% {
     opacity: 1;
-    background: rgba(0, 255, 65, 0.35);
+    transform: scale(1);
   }
   100% {
     opacity: 0;
-    background: rgba(0, 255, 65, 0);
+    transform: scale(1.1);
+  }
+}
+
+@keyframes scanLine {
+  0% {
+    top: 0;
+    opacity: 1;
+  }
+  100% {
+    top: 100%;
+    opacity: 0;
+  }
+}
+
+/* Transmission alert with waveform */
+.transmission-alert {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 10000;
+  text-align: center;
+  animation: alertFadeIn 0.2s ease-out;
+}
+
+.transmission-text {
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 6px;
+  color: #00FF41;
+  text-transform: uppercase;
+  margin-bottom: 20px;
+  text-shadow:
+    0 0 10px rgba(0, 255, 65, 1),
+    0 0 20px rgba(0, 255, 65, 0.8),
+    0 0 30px rgba(0, 255, 65, 0.6),
+    0 0 40px rgba(0, 255, 65, 0.4);
+  animation: textPulse 0.3s ease-in-out infinite;
+}
+
+.waveform {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 60px;
+}
+
+.wave-bar {
+  width: 6px;
+  background: linear-gradient(to top, #00FF41, #00FF41);
+  border-radius: 3px;
+  box-shadow:
+    0 0 10px rgba(0, 255, 65, 0.8),
+    0 0 20px rgba(0, 255, 65, 0.4);
+  animation: waveAnimation 0.6s ease-in-out infinite;
+}
+
+.wave-bar:nth-child(1) { animation-delay: 0s; }
+.wave-bar:nth-child(2) { animation-delay: 0.05s; }
+.wave-bar:nth-child(3) { animation-delay: 0.1s; }
+.wave-bar:nth-child(4) { animation-delay: 0.15s; }
+.wave-bar:nth-child(5) { animation-delay: 0.2s; }
+.wave-bar:nth-child(6) { animation-delay: 0.15s; }
+.wave-bar:nth-child(7) { animation-delay: 0.1s; }
+.wave-bar:nth-child(8) { animation-delay: 0.05s; }
+.wave-bar:nth-child(9) { animation-delay: 0s; }
+.wave-bar:nth-child(10) { animation-delay: 0.05s; }
+
+@keyframes waveAnimation {
+  0%, 100% {
+    height: 10px;
+    opacity: 0.5;
+  }
+  50% {
+    height: 60px;
+    opacity: 1;
+  }
+}
+
+@keyframes textPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.8;
+    transform: scale(1.05);
+  }
+}
+
+@keyframes alertFadeIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
   }
 }
 
