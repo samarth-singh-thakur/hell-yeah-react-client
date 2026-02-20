@@ -36,6 +36,35 @@ body {
   z-index: 0;
 }
 
+/* Green flash overlay effect when receiving data */
+.green-flash-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: rgba(0, 255, 65, 0.35);
+  pointer-events: none;
+  z-index: 9999;
+  animation: greenFlash 0.3s ease-out;
+  box-shadow: inset 0 0 100px rgba(0, 255, 65, 0.5);
+}
+
+@keyframes greenFlash {
+  0% {
+    opacity: 0;
+    background: rgba(0, 255, 65, 0);
+  }
+  50% {
+    opacity: 1;
+    background: rgba(0, 255, 65, 0.35);
+  }
+  100% {
+    opacity: 0;
+    background: rgba(0, 255, 65, 0);
+  }
+}
+
 .app > * {
   position: relative;
   z-index: 1;

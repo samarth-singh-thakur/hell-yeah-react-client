@@ -7,12 +7,15 @@ function AppNew() {
   const [messages, setMessages] = useState([])
   const [isListening, setIsListening] = useState(false)
   const [status, setStatus] = useState('INITIALIZING...')
+  const [flashGreen, setFlashGreen] = useState(false)
   
   const ggwaveRef = useRef(null)
   const instanceRef = useRef(null)
   const audioContextRef = useRef(null)
   const recorderRef = useRef(null)
   const mediaStreamRef = useRef(null)
+  const imagePacketsRef = useRef({}) // Store image packets by session ID
+  const corruptPacketsRef = useRef({}) // Track corrupt packets per session
 
   // Initialize ggwave on mount
   useEffect(() => {
@@ -46,7 +49,125 @@ function AppNew() {
     return 'javascript'
   }
 
+  // CRC32 calculation for ASCII string
+  const crc32 = (str) => {
+    let crc = 0xFFFFFFFF
+    for (let i = 0; i < str.length; i++) {
+      const byte = str.charCodeAt(i)
+      crc = crc ^ byte
+      for (let j = 0; j < 8; j++) {
+        crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1))
+      }
+    }
+    return ((crc ^ 0xFFFFFFFF) >>> 0).toString(16).padStart(8, '0')
+  }
+
+  // Parse image packet v2 with CRC: IMG|<id>|<idx>/<total>|<crc32>|<payload>
+  const parseImagePacketV2WithCRC = (text) => {
+    const match = text.match(/^IMG\|([^|]+)\|(\d+)\/(\d+)\|([0-9a-fA-F]{8})\|(.*)$/)
+    if (!match) return null
+    
+    const [, id, idx, total, crc, payload] = match
+    const calculatedCrc = crc32(payload)
+    const isValid = calculatedCrc.toLowerCase() === crc.toLowerCase()
+    
+    return {
+      id,
+      index: parseInt(idx, 10),
+      total: parseInt(total, 10),
+      crc,
+      payload,
+      isValid,
+      hasCRC: true
+    }
+  }
+
+  // Parse image packet v2 without CRC: IMG|<id>|<idx>/<total>|<payload>
+  const parseImagePacketV2NoCRC = (text) => {
+    const match = text.match(/^IMG\|([^|]+)\|(\d+)\/(\d+)\|(.*)$/)
+    if (!match) return null
+    
+    const [, id, idx, total, payload] = match
+    
+    return {
+      id,
+      index: parseInt(idx, 10),
+      total: parseInt(total, 10),
+      payload,
+      isValid: true,
+      hasCRC: false
+    }
+  }
+
+  // Parse simple image packet: IMG|<idx>/<total>|<payload>
+  const parseImagePacketSimple = (text) => {
+    const match = text.match(/^IMG\|(\d+)\/(\d+)\|(.*)$/)
+    if (!match) return null
+    
+    return {
+      id: 'default',
+      index: parseInt(match[1], 10),
+      total: parseInt(match[2], 10),
+      payload: match[3],
+      isValid: true,
+      hasCRC: false,
+      hasSessionId: false
+    }
+  }
+
+  // Reconstruct image from collected packets
+  const reconstructImage = (packets, total, sessionId) => {
+    try {
+      let base64String = ''
+      const missing = []
+      const corrupt = corruptPacketsRef.current[sessionId] || []
+      
+      for (let i = 1; i <= total; i++) {
+        if (packets[i]) {
+          base64String += packets[i]
+        } else {
+          missing.push(i)
+        }
+      }
+
+      if (base64String.length === 0) {
+        return { error: 'No packet data available' }
+      }
+
+      const dataUrl = `data:image/jpeg;base64,${base64String}`
+      
+      return {
+        dataUrl,
+        total,
+        receivedCount: total - missing.length,
+        missing: missing,
+        corrupt: corrupt,
+        isComplete: missing.length === 0
+      }
+    } catch (error) {
+      return { error: error.message }
+    }
+  }
+
   const parsePayload = (text) => {
+    // Check for image packet v2 with CRC
+    const imagePacketV2CRC = parseImagePacketV2WithCRC(text)
+    if (imagePacketV2CRC) {
+      return { type: 'image_packet', ...imagePacketV2CRC, hasSessionId: true }
+    }
+
+    // Check for image packet v2 without CRC
+    const imagePacketV2NoCRC = parseImagePacketV2NoCRC(text)
+    if (imagePacketV2NoCRC) {
+      return { type: 'image_packet', ...imagePacketV2NoCRC, hasSessionId: true }
+    }
+
+    // Check for simple image packet
+    const imagePacketSimple = parseImagePacketSimple(text)
+    if (imagePacketSimple) {
+      return { type: 'image_packet', ...imagePacketSimple }
+    }
+
     // Check for code
     if (text.startsWith('code ')) {
       const codeContent = text.substring(5)
@@ -76,6 +197,86 @@ function AppNew() {
     console.log('📨 Message received:', text)
     
     const payload = parsePayload(text)
+    
+    // Handle image packets
+    if (payload.type === 'image_packet') {
+      const { id, index, total, payload: base64Chunk, isValid, hasCRC, hasSessionId } = payload
+      
+      // Initialize session storage
+      if (!imagePacketsRef.current[id]) {
+        imagePacketsRef.current[id] = {}
+        corruptPacketsRef.current[id] = []
+      }
+      
+      // Handle corrupt packets
+      if (hasCRC && !isValid) {
+        if (!corruptPacketsRef.current[id].includes(index)) {
+          corruptPacketsRef.current[id].push(index)
+        }
+        setStatus(`⚠️ CORRUPT PACKET ${index}/${total} (CRC FAIL)`)
+        setTimeout(() => setStatus('ACTIVE - MONITORING AUDIO SIGNALS'), 2000)
+        return
+      }
+      
+      // Store valid packet
+      imagePacketsRef.current[id][index] = base64Chunk
+      
+      const receivedCount = Object.keys(imagePacketsRef.current[id]).length
+      setStatus(`IMAGE PACKET ${receivedCount}/${total} RECEIVED`)
+      
+      // Reconstruct image
+      const result = reconstructImage(imagePacketsRef.current[id], total, id)
+      
+      if (!result.error) {
+        setMessages(prev => {
+          const existingIndex = prev.findIndex(msg =>
+            msg.payload.type === 'image' && msg.payload.sessionId === id
+          )
+          
+          const messageData = {
+            id: existingIndex >= 0 ? prev[existingIndex].id : Date.now(),
+            text: result.isComplete
+              ? `Image complete (${total} packets)`
+              : `Image loading... (${receivedCount}/${total} packets)`,
+            payload: {
+              type: 'image',
+              dataUrl: result.dataUrl,
+              packetCount: total,
+              receivedCount: receivedCount,
+              isComplete: result.isComplete,
+              missing: result.missing,
+              corrupt: result.corrupt,
+              sessionId: id,
+              hasSessionId: hasSessionId,
+              hasCRC: hasCRC
+            },
+            timestamp: new Date().toLocaleTimeString(),
+            date: new Date().toLocaleDateString()
+          }
+          
+          if (existingIndex >= 0) {
+            const newMessages = [...prev]
+            newMessages[existingIndex] = messageData
+            return newMessages
+          } else {
+            return [messageData, ...prev]
+          }
+        })
+        
+        if (result.isComplete) {
+          setStatus('IMAGE RECONSTRUCTION COMPLETE')
+          setTimeout(() => {
+            delete imagePacketsRef.current[id]
+            delete corruptPacketsRef.current[id]
+          }, 1000)
+        }
+      }
+      
+      setTimeout(() => setStatus('ACTIVE - MONITORING AUDIO SIGNALS'), 2000)
+      return
+    }
+    
+    // Handle regular messages
     const newMessage = {
       id: Date.now(),
       text: text,
@@ -84,7 +285,6 @@ function AppNew() {
       date: new Date().toLocaleDateString()
     }
     
-    // Direct state update - no functional form needed since we're not in a closure
     setMessages(prev => {
       console.log('Adding message, current count:', prev.length)
       return [newMessage, ...prev]
@@ -133,6 +333,11 @@ function AppNew() {
           if (res && res.length > 0) {
             const decoded = new TextDecoder("utf-8").decode(res)
             console.log('✅ DECODED:', decoded)
+            
+            // Trigger green flash effect
+            setFlashGreen(true)
+            setTimeout(() => setFlashGreen(false), 300)
+            
             handleMessage(decoded)
           }
         } catch (error) {
@@ -179,6 +384,47 @@ function AppNew() {
     const { payload } = message
 
     switch (payload.type) {
+      case 'image':
+        return (
+          <div className="image-container">
+            <div className="image-header">
+              <span className="image-info">
+                {payload.isComplete
+                  ? `IMAGE COMPLETE (${payload.packetCount} PACKETS)`
+                  : `LOADING... (${payload.receivedCount}/${payload.packetCount} PACKETS)`}
+              </span>
+              {payload.isComplete && (
+                <button
+                  className="image-download-btn"
+                  onClick={() => {
+                    const link = document.createElement('a')
+                    link.href = payload.dataUrl
+                    link.download = `acoustic-image-${payload.sessionId}-${Date.now()}.jpg`
+                    link.click()
+                  }}
+                >
+                  DOWNLOAD
+                </button>
+              )}
+            </div>
+            {!payload.isComplete && payload.missing && payload.missing.length > 0 && (
+              <div className="image-progress">
+                <div className="missing-packets">
+                  Missing packets: {payload.missing.join(', ')}
+                </div>
+              </div>
+            )}
+            <div className="image-display">
+              <img
+                src={payload.dataUrl}
+                alt="Received via acoustic transmission"
+                className={`received-image ${!payload.isComplete ? 'partial-image' : ''}`}
+                style={!payload.isComplete ? { opacity: 0.7, filter: 'blur(1px)' } : {}}
+              />
+            </div>
+          </div>
+        )
+
       case 'code':
         return (
           <div className="code-container">
@@ -251,6 +497,7 @@ function AppNew() {
 
   return (
     <div className="app">
+      {flashGreen && <div className="green-flash-overlay" />}
       <header className="header">
         <h1>HELL YEAH</h1>
         <p className="subtitle">AUDIO LINK</p>
